@@ -1,0 +1,10 @@
+{
+  "name": "PitchIQ Live AI — Global Football Predictions",
+  "short_name": "PitchIQ AI",
+  "description": "Live fixtures across 245+ global football leagues & competitions with 12-factor Dixon-Coles AI probability predictions, weather, standings, and interactive AI analyst.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#080d12",
+  "theme_color": "#080d12",
+  "orientation": "portrait-primary"
+}
