@@ -210,7 +210,9 @@ async function openLiveBballMatch(eventId, leagueSlug = 'nba') {
     const hyd = await apiGet(`/api/bball/match/${encodeURIComponent(eventId)}?league=${encodeURIComponent(leagueSlug || 'nba')}`);
     app.bHydrated = hyd;
     app.bState = buildBballStateFromHydrated(hyd);
+    app.sgbLegs = []; app.sgbQuote = '';
     recomputeBball(true);
+    ensureBballPlayersLoaded();
     const m = app.bModel;
     const okF = (hyd.dataBadges || []).filter(b => b.ok).map(b => b.label).join(', ');
     app.bChatMessages = [{
@@ -709,6 +711,8 @@ function renderBballMatch() {
         </div>
       </div>
 
+      ${renderBballFuelCard(m, hyd)}
+
       <div class="grid-2">
         <div class="card"><div class="card-header"><div class="card-title">Margin Distribution Bell Curve</div><span class="card-sub mono">σ = ${m.sigmaM.toFixed(1)} pts</span></div>${renderBballMarginSVG(m)}</div>
         <div class="card"><div class="card-header"><div class="card-title">Projected Period Scoring</div><span class="card-sub mono">1H: ${m.firstHalf.ptsH.toFixed(1)}–${m.firstHalf.ptsA.toFixed(1)}</span></div>${renderBballPeriodsSVG(m)}</div>
@@ -769,31 +773,7 @@ function renderBballMatch() {
         </div>`;
       }).join('')}`;
   } else if (app.bMatchSubTab === 'markets') {
-    subHtml = `
-      <div class="card"><div class="card-header"><div class="card-title">Margin Bell Curve &amp; Active Spread</div></div>${renderBballMarginSVG(m)}</div>
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-header"><div class="card-title">Point Spread Ladder (${esc(m.home.code)})</div><span class="card-sub mono">Fair: ${esc(fairSp)}</span></div>
-          ${m.spreadLadder.map(r => mRow(`${r.isActive?'★ ':''}${esc(m.home.code)} ${r.line>=0?'+':''}${r.line.toFixed(1)}`, r.pH, r.isActive?'#fb923c':'#10b981')).join('')}
-        </div>
-        <div class="card">
-          <div class="card-header"><div class="card-title">Game Total Over / Under Ladder</div><span class="card-sub mono">Proj: ${m.total.toFixed(1)}</span></div>
-          ${m.totalLadder.map(r => mRow(`${r.isActive?'★ ':''}Over ${r.line.toFixed(1)}`, r.pOver, r.isActive?'#fb923c':'#38bdf8')).join('')}
-        </div>
-      </div>
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-header"><div class="card-title">Winning Margin Bands</div><span class="card-sub mono">OT: ${fmtPct(m.pOT,1)}</span></div>
-          ${m.marginBands.map(b => mRow(esc(b.label), b.p, b.side==='h'?'#10b981':'#38bdf8')).join('')}
-        </div>
-        <div class="card">
-          <div class="card-header"><div class="card-title">Team Totals &amp; 1st Half</div></div>
-          ${m.teamTotals.h.map(t => mRow(`${esc(m.home.code)} Over ${t.line.toFixed(1)}`, t.pOver, '#10b981')).join('')}
-          ${m.teamTotals.a.map(t => mRow(`${esc(m.away.code)} Over ${t.line.toFixed(1)}`, t.pOver, '#38bdf8')).join('')}
-          ${mRow(`1st Half — ${esc(m.home.code)} Win`, m.firstHalf.pH, '#34d399')}
-          ${mRow(`1st Half — ${esc(m.away.code)} Win`, m.firstHalf.pA, '#7dd3fc')}
-        </div>
-      </div>`;
+    subHtml = renderBballSportyBetMarkets(m, S, hyd);
   } else if (app.bMatchSubTab === 'value') {
     const vig = m.mktML ? `${m.mktML.overround.toFixed(2)}%` : '—';
     subHtml = `
@@ -816,13 +796,13 @@ function renderBballMatch() {
         <div class="card-header"><div class="card-title">EV% &amp; Fractional Kelly Paper Stake</div><span class="card-sub">Bank: ${fmtMoney(app.bankroll)} (${app.kellyMult}× Kelly, 5% cap)</span></div>
         <div class="tbl-wrap"><table class="data-tbl">
           <thead><tr><th>Market</th><th class="num">AI %</th><th class="num">Fair</th><th class="num">Book</th><th class="num">Edge</th><th class="num">EV %</th><th class="num">Paper Stake</th></tr></thead>
-          <tbody>${m.valueRows.map(r => `<tr>
-            <td><span style="font-size:10px;color:var(--text-3);display:block">${esc(r.market)}</span><strong>${esc(r.selection)}</strong></td>
+          <tbody>${m.valueRows.map(r => { const vt = volatilityTier(r.modelP); return `<tr>
+            <td><span style="font-size:10px;color:var(--text-3);display:block">${esc(r.market)} <span class="vol-pill ${vt.cls}" style="font-size:7.5px;padding:1px 4px">${vt.cls.toUpperCase()}</span></span><strong>${esc(r.selection)}</strong></td>
             <td class="num">${fmtPct(r.modelP,1)}</td><td class="num">${fOdd(r.fairOdds)}</td><td class="num">${fOdd(r.bookOdds)}</td>
             <td class="num">${r.edgePct>=0?'+':''}${r.edgePct.toFixed(1)}%</td>
             <td class="num"><span class="ev-pill ${r.evPct>=2?'pos':r.evPct<=-2?'neg':'flat'}">${r.evPct>=0?'+':''}${r.evPct.toFixed(1)}%</span></td>
             <td class="num">${r.qKelly>0.05?`${r.qKelly.toFixed(1)}% (${fmtMoney((r.qKelly/100)*app.bankroll)})`:'—'}</td>
-          </tr>`).join('')}</tbody>
+          </tr>`; }).join('')}</tbody>
         </table></div>
       </div>
       <div class="card"><div class="card-header"><div class="card-title">12-Factor Point-Margin Impact Waterfall</div></div>${renderBballWaterfallSVG(m)}</div>`;
@@ -896,7 +876,7 @@ function renderBballMatch() {
     <div class="subtabs">
       <button class="pill-btn ${app.bMatchSubTab==='report'?'active':''}" data-action="bmatch-sub" data-v="report">🤖 AI Report &amp; Chat</button>
       <button class="pill-btn ${app.bMatchSubTab==='factors'?'active':''}" data-action="bmatch-sub" data-v="factors">⚙ 12 Factors</button>
-      <button class="pill-btn ${app.bMatchSubTab==='markets'?'active':''}" data-action="bmatch-sub" data-v="markets">📏 Spreads &amp; Totals</button>
+      <button class="pill-btn ${app.bMatchSubTab==='markets'?'active':''}" data-action="bmatch-sub" data-v="markets">📏 SportyBet Markets</button>
       <button class="pill-btn ${app.bMatchSubTab==='value'?'active':''}" data-action="bmatch-sub" data-v="value">📈 Value EV &amp; Impact</button>
       <button class="pill-btn ${app.bMatchSubTab==='share'?'active':''}" data-action="bmatch-sub" data-v="share">↗ Share Card</button>
     </div>
@@ -925,6 +905,9 @@ function renderBballMatch() {
     root.querySelectorAll('input[data-bb-odd]').forEach(inp => {
       inp.addEventListener('change', e => { const v = parseFloat(e.target.value); if (isFinite(v)) { app.bState.odds[e.target.dataset.bbOdd] = v; recomputeBball(false); updateBballHeroLive(); } });
     });
+  } else if (app.bMatchSubTab === 'markets') {
+    const sq = document.getElementById('sgb-quote-inp');
+    if (sq) sq.addEventListener('change', e => { app.sgbQuote = e.target.value; renderBballMatch(); });
   } else if (app.bMatchSubTab === 'value') {
     root.querySelectorAll('input[data-bodd]').forEach(inp => {
       inp.addEventListener('change', e => { const v = parseFloat(e.target.value); if (isFinite(v)) { app.bState.odds[e.target.dataset.bodd] = v; recomputeBball(false); renderBballMatch(); } });
