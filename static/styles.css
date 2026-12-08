@@ -177,6 +177,34 @@ button { cursor: pointer; border: none; background: none; }
 .pill-badge.amber { background: var(--draw-dim); color: #fbbf24; border-color: rgba(245,158,11,0.38); }
 .pill-badge.danger { background: var(--danger-dim); color: #fb7185; border-color: rgba(244,63,94,0.42); }
 .pill-badge.violet { background: var(--violet-dim); color: #c4b5fd; border-color: rgba(167,139,250,0.42); }
+.pill-badge.bball { background: rgba(251,146,60,0.16); color: #fdba74; border-color: rgba(251,146,60,0.44); }
+
+/* Sport Switcher (Football | Basketball) */
+.sport-switch {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 5px;
+  padding: 4px; border-radius: 12px;
+  background: var(--bg-elev); border: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+.sport-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 36px; padding: 6px 10px; border-radius: 9px;
+  font-size: 12.5px; font-weight: 800; color: var(--text-3);
+  transition: all 0.15s; white-space: nowrap;
+}
+.sport-btn:hover { color: var(--text); }
+.sport-btn.active-fb {
+  background: var(--home-dim); color: var(--home-bright);
+  border: 1px solid rgba(16,185,129,0.5);
+  box-shadow: 0 2px 10px rgba(16,185,129,0.16);
+}
+.sport-btn.active-bb {
+  background: rgba(251,146,60,0.16); color: #fdba74;
+  border: 1px solid rgba(251,146,60,0.52);
+  box-shadow: 0 2px 10px rgba(251,146,60,0.18);
+}
+.bb-ls { display: none; gap: 5px; font-family: var(--font-mono); font-size: 10px; color: var(--text-3); }
+@media (min-width: 520px) { .bb-ls { display: inline-flex; } }
 
 .scroll-pills {
   display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 9px;
@@ -604,6 +632,7 @@ input[type="range"].amber-range::-webkit-slider-thumb { background: var(--draw);
   .s-nav-item.active { background: var(--home-dim); color: var(--home-bright); border: 1px solid rgba(16,185,129,0.35); }
   .sidebar-footer { margin-top: auto; padding: 11px; border-radius: 11px; background: var(--card); border: 1px solid var(--border); font-size: 11px; color: var(--text-3); line-height: 1.44; }
   .bottom-nav { display: none; }
+  #mob-sport-switch { display: none; }
   .main-wrap { padding-bottom: 24px; }
   .topbar .brand { display: none; }
   .grid-2 { grid-template-columns: 1fr 1fr; }

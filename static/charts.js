@@ -91,7 +91,9 @@ function renderGoalDistSVG(model) {
 }
 
 function renderRadarSVG(model) {
-  const axes = ['Attack', 'Defense', 'Form', 'Health', 'Set Pieces', 'Context'];
+  const axes = (model.radar && model.radar.labels) || ['Attack', 'Defense', 'Form', 'Health', 'Set Pieces', 'Context'];
+  const valsH = (model.radar && model.radar.home) || model.radarH || [50,50,50,50,50,50];
+  const valsA = (model.radar && model.radar.away) || model.radarA || [50,50,50,50,50,50];
   const W = 320, H = 252, cx = 160, cy = 128, R = 82;
   const n = axes.length;
 
@@ -115,13 +117,13 @@ function renderRadarSVG(model) {
     lbls += `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="${anchor}" fill="#b4c2d0" font-size="10.5" font-weight="700">${axes[i]}</text>`;
   }
 
-  const polyH = model.radarH.map((v, i) => pt(i, (v / 100) * R).map(c => c.toFixed(1)).join(',')).join(' ');
-  const polyA = model.radarA.map((v, i) => pt(i, (v / 100) * R).map(c => c.toFixed(1)).join(',')).join(' ');
+  const polyH = valsH.map((v, i) => pt(i, (v / 100) * R).map(c => c.toFixed(1)).join(',')).join(' ');
+  const polyA = valsA.map((v, i) => pt(i, (v / 100) * R).map(c => c.toFixed(1)).join(',')).join(' ');
 
   let dots = '';
   for (let i = 0; i < n; i++) {
-    const [hx, hy] = pt(i, (model.radarH[i] / 100) * R);
-    const [ax, ay] = pt(i, (model.radarA[i] / 100) * R);
+    const [hx, hy] = pt(i, (valsH[i] / 100) * R);
+    const [ax, ay] = pt(i, (valsA[i] / 100) * R);
     dots += `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="3.2" fill="#34d399"/>`;
     dots += `<circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="3.2" fill="#7dd3fc"/>`;
   }

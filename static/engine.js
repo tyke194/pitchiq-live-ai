@@ -1029,19 +1029,24 @@ function runBankrollVarianceSim({ bankroll = 100, stakePct = 2.0, avgOdds = 2.1,
 
 function evaluatePickWon(entry) {
   if (!entry.settled) return null;
-  const h = entry.actualH, a = entry.actualA;
-  switch (entry.pick) {
-    case 'Home': return h > a;
-    case 'Draw': return h === a;
-    case 'Away': return a > h;
-    case '1X': return h >= a;
-    case 'X2': return a >= h;
-    case 'Over 2.5': return h + a > 2.5;
-    case 'Under 2.5': return h + a < 2.5;
-    case 'BTTS Yes': return h > 0 && a > 0;
-    case 'BTTS No': return !(h > 0 && a > 0);
-    default: return h > a;
-  }
+  const h = Number(entry.actualH), a = Number(entry.actualA);
+  const p = String(entry.pick || '').trim();
+  if (p === 'Home' || p === 'Home ML') return h > a;
+  if (p === 'Draw') return h === a;
+  if (p === 'Away' || p === 'Away ML') return a > h;
+  if (p === '1X') return h >= a;
+  if (p === 'X2') return a >= h;
+  if (p === 'BTTS Yes') return h > 0 && a > 0;
+  if (p === 'BTTS No') return !(h > 0 && a > 0);
+  const mo = p.match(/^Over\s+([\d.]+)$/i);
+  if (mo) return (h + a) > parseFloat(mo[1]);
+  const mu = p.match(/^Under\s+([\d.]+)$/i);
+  if (mu) return (h + a) < parseFloat(mu[1]);
+  const mhs = p.match(/^Home\s+([+-]?[\d.]+)$/i);
+  if (mhs) return (h - a + parseFloat(mhs[1])) > 0;
+  const mas = p.match(/^Away\s+([+-]?[\d.]+)$/i);
+  if (mas) return (a - h + parseFloat(mas[1])) > 0;
+  return h > a;
 }
 
 function computeJournalStats(entries) {

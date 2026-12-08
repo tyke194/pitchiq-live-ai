@@ -72,6 +72,7 @@ const prefs = (() => {
 })();
 
 const app = {
+  sport: 'football', // 'football' | 'basketball'
   tab: 'fixtures',
   oddsFormat: prefs.oddsFormat || 'decimal',
   currency: prefs.currency || 'UNIT',
@@ -81,7 +82,7 @@ const app = {
   apiFootballKey: prefs.apiFootballKey || '',
   disclaimerDismissed: false,
 
-  // Fixtures tab
+  // Football Fixtures tab
   fxDate: TODAY_YMD,
   fxData: null,
   fxLoading: false,
@@ -92,11 +93,25 @@ const app = {
   collapsedLeagues: {},
   afExtra: null,
 
+  // Basketball Fixtures tab
+  bFxDate: TODAY_YMD,
+  bFxData: null,
+  bFxLoading: false,
+  bFxError: '',
+  bFxSearch: '',
+  bFxStatus: 'all',
+  bFxLeague: 'all',
+  abExtra: null,
+
   // AI Picks tab
   picksDate: TOMORROW_YMD,
   picksData: null,
   picksLoading: false,
   picksCat: 'high', // high | value | over | under | upset
+  bPicksDate: TODAY_YMD,
+  bPicksData: null,
+  bPicksLoading: false,
+  bPicksCat: 'high',
   accaSlip: [],
 
   // Leagues directory tab
@@ -109,7 +124,14 @@ const app = {
   activeLeagueSt: null,
   lgDetailLoading: false,
 
-  // Match AI Lab tab
+  bLeaguesCatalog: [],
+  bActiveLeagueSlug: null,
+  bActiveLeagueView: 'fixtures',
+  bActiveLeagueFx: null,
+  bActiveLeagueSt: null,
+  bLgLoading: false,
+
+  // Match AI Lab tab (Football)
   matchLoading: false,
   hydrated: null,
   matchSubTab: 'report', // report | factors | markets | value | share
@@ -123,8 +145,20 @@ const app = {
   chatMessages: [],
   chatSending: false,
 
-  // Journal tab
+  // Match AI Lab tab (Basketball)
+  bMatchLoading: false,
+  bHydrated: null,
+  bMatchSubTab: 'report',
+  bState: null,
+  bModel: null,
+  bMC: null,
+  bOpenFactors: { core: true, injury: true },
+  bFactorFilter: 'all',
+  bChatMessages: [],
+
+  // Journal tab (shared Football + Basketball SQLite)
   journal: [],
+  journalFilter: 'all',
   journalLoading: false,
   varSimCfg: { stakePct: 2.0, avgOdds: 2.10, edgePct: -5.0, numBets: 200 },
   varSimRes: null
@@ -317,12 +351,68 @@ function recomputeMatch(runMc = true) {
   if (runMc || !app.mMC) app.mMC = runMonteCarlo(app.mModel, 4000);
 }
 
-// ── Navigation ───────────────────────────────────────────────────────────────
+// ── Navigation & Sport Switcher ──────────────────────────────────────────────
+function syncSportSwitchUI() {
+  document.querySelectorAll('[data-action="set-sport"]').forEach(btn => {
+    const s = btn.dataset.sport;
+    btn.classList.toggle('active-fb', s === 'football' && app.sport === 'football');
+    btn.classList.toggle('active-bb', s === 'basketball' && app.sport === 'basketball');
+  });
+  const sl = document.getElementById('side-leagues-lbl');
+  if (sl) sl.textContent = app.sport === 'basketball' ? `${app.bLeaguesCatalog.length || 13} Hoops Comps` : '245+ Leagues';
+}
+
+function setSport(sport) {
+  if (sport !== 'football' && sport !== 'basketball') return;
+  if (app.sport === sport) return;
+  clearInterval(singleSimTimer);
+  app.sport = sport;
+  syncSportSwitchUI();
+  const st = document.getElementById('top-status');
+  if (st) {
+    if (sport === 'basketball' && app.bFxData) st.textContent = `${app.bFxData.totalFixtures} games · ${app.bFxData.leagues.length} comps`;
+    else if (sport === 'football' && app.fxData) st.textContent = `${app.fxData.totalFixtures} matches · ${app.fxData.leagues.length} comps live`;
+  }
+  switchTab(app.tab);
+}
+
+function updateCombinedLiveBadges() {
+  const fbLive = (app.fxData && app.fxDate === TODAY_YMD) ? (app.fxData.liveCount || 0) : 0;
+  const bbLive = (app.bFxData && app.bFxDate === TODAY_YMD) ? (app.bFxData.liveCount || 0) : 0;
+  updateLiveCountBadges(app.sport === 'basketball' ? bbLive : fbLive);
+  const sw = document.getElementById('bb-sw-sub');
+  if (sw && bbLive > 0) sw.textContent = `${bbLive} LIVE`;
+}
+
 function switchTab(tab) {
   clearInterval(singleSimTimer);
   app.tab = tab;
   document.querySelectorAll('.tab-panel').forEach(el => el.classList.toggle('active', el.id === `tab-${tab}`));
   document.querySelectorAll('[data-tab]').forEach(el => el.classList.toggle('active', el.dataset.tab === tab));
+  updateCombinedLiveBadges();
+
+  if (app.sport === 'basketball') {
+    if (tab === 'fixtures') {
+      if (!app.bFxData && !app.bFxLoading) loadBballFixtures(app.bFxDate);
+      else renderFixtures();
+    } else if (tab === 'picks') {
+      if (!app.bPicksData && !app.bPicksLoading) loadBballPicks(app.bPicksDate);
+      else renderPicks();
+    } else if (tab === 'match') {
+      if (!app.bState && !app.bMatchLoading) {
+        const first = (app.bFxData && app.bFxData.fixtures && app.bFxData.fixtures[0]);
+        if (first) openLiveBballMatch(first.id, first.league.slug);
+        else { buildCustomBballState(); renderMatch(); }
+      } else renderMatch();
+    } else if (tab === 'leagues') {
+      if (!app.bLeaguesCatalog.length) loadBballLeaguesCatalog();
+      else renderLeagues();
+    } else if (tab === 'journal') {
+      loadJournal();
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
 
   if (tab === 'fixtures') {
     if (!app.fxData && !app.fxLoading) loadFixtures(app.fxDate);
@@ -549,6 +639,7 @@ function buildDatePills(selectedYmd, actionName) {
 }
 
 function renderFixtures() {
+  if (app.sport === 'basketball') { renderBballFixtures(); return; }
   const root = document.getElementById('tab-fixtures');
   const d = app.fxData;
   const disc = app.disclaimerDismissed ? '' : `
@@ -713,6 +804,8 @@ function renderPicks() {
         <div class="hint-note">Notice how multiplying even strong picks drops combined probability sharply AND multiplies the bookmaker's ~5% margin on every leg!</div>
       </div>`;
   }
+
+  if (app.sport === 'basketball') { renderBballPicks(accaHtml); return; }
 
   let body = '';
   if (app.picksLoading) {
@@ -993,6 +1086,7 @@ function updateHeroNumbersLive() {
 }
 
 function renderMatch() {
+  if (app.sport === 'basketball') { renderBballMatch(); return; }
   const root = document.getElementById('tab-match');
   if (app.matchLoading) {
     root.innerHTML = `<div class="card" style="text-align:center;padding:24px"><div style="font-weight:800;margin-bottom:6px;color:var(--home-bright)">Hydrating Live 12-Factor Match Data...</div><div style="font-size:12px;color:var(--text-3);margin-bottom:14px">Fetching ESPN standings, last 5 games, rest days, lineups, odds &amp; Open-Meteo stadium weather</div><div class="skel"></div><div class="skel"></div></div>`;
@@ -1492,6 +1586,7 @@ function playSingleSim() {
 
 // ── TAB 4: 245+ LEAGUES & LIVE STANDINGS ─────────────────────────────────────
 function renderLeagues() {
+  if (app.sport === 'basketball') { renderBballLeagues(); return; }
   const root = document.getElementById('tab-leagues');
   if (app.activeLeagueSlug) {
     const info = app.leaguesCatalog.find(x => x.slug === app.activeLeagueSlug) || { name: app.activeLeagueSlug, region: '', slug: app.activeLeagueSlug };
@@ -1596,7 +1691,8 @@ function renderLeagues() {
 // ── TAB 5: PERSISTENT SQLITE JOURNAL + AUTO-SETTLE + VARIANCE SIM ────────────
 function renderJournal() {
   const root = document.getElementById('tab-journal');
-  const st = computeJournalStats(app.journal);
+  const shown = app.journalFilter === 'all' ? app.journal : app.journal.filter(x => (x.sport || 'football') === app.journalFilter);
+  const st = computeJournalStats(shown);
   const cur = CURRENCIES[app.currency] || CURRENCIES.UNIT;
   if (!app.varSimRes) app.varSimRes = runBankrollVarianceSim({ bankroll: app.bankroll, ...app.varSimCfg });
   const hasSamples = app.journal.some(x => x.sample);
@@ -1609,13 +1705,18 @@ function renderJournal() {
     <div class="card">
       <div class="card-header">
         <div>
-          <div class="card-title">SQLite Paper-Trading Journal &amp; Calibration</div>
-          <div class="card-sub">Saved on server · Test AI predictions honestly before risking real cash</div>
+          <div class="card-title">SQLite Paper-Trading Journal (⚽ &amp; 🏀)</div>
+          <div class="card-sub">Saved on server · Auto-settles live Football &amp; Basketball final scores</div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn sm emerald" data-action="auto-settle">⟳ Auto-Settle${pendingAuto?` (${pendingAuto})`:''}</button>
           ${hasSamples ? `<button class="btn sm danger" data-action="clear-samples">Clear Samples</button>` : ''}
         </div>
+      </div>
+      <div class="scroll-pills" style="margin-bottom:9px">
+        <button class="pill-btn ${app.journalFilter==='all'?'active':''}" data-action="j-filter" data-v="all">All Sports (${app.journal.length})</button>
+        <button class="pill-btn ${app.journalFilter==='football'?'active':''}" data-action="j-filter" data-v="football">⚽ Football (${app.journal.filter(x=>(x.sport||'football')==='football').length})</button>
+        <button class="pill-btn ${app.journalFilter==='basketball'?'active':''}" data-action="j-filter" data-v="basketball">🏀 Basketball (${app.journal.filter(x=>x.sport==='basketball').length})</button>
       </div>
       <div class="grid-4" style="margin-bottom:10px">
         <div class="kpi-box"><span class="k-lbl">Hit Rate</span><span class="k-val">${st.hitRate.toFixed(0)}%</span><span class="k-sub">${st.wins}W / ${st.settledCount} settled</span></div>
@@ -1627,21 +1728,23 @@ function renderJournal() {
       ${hasSamples ? `<div class="hint-note" style="margin-bottom:8px">Includes <strong>6 illustrative sample entries</strong> (3W/3L) to demonstrate Brier calibration. Tap <strong>Clear Samples</strong> anytime.</div>` : ''}
       <div class="tbl-wrap" style="margin-top:8px">
         <table class="data-tbl">
-          <thead><tr><th>Fixture</th><th class="num">1/X/2 %</th><th>Pick</th><th>Result</th><th></th></tr></thead>
+          <thead><tr><th>Fixture</th><th class="num">AI %</th><th>Pick</th><th>Result</th><th></th></tr></thead>
           <tbody>
-            ${app.journal.length ? app.journal.map(e => {
+            ${shown.length ? shown.map(e => {
+              const isBb = e.sport === 'basketball';
               const won = evaluatePickWon(e);
               const rc = e.settled
                 ? `<span class="mono" style="font-weight:800">${e.actualH}–${e.actualA}</span> <span class="ev-pill ${won?'pos':'neg'}">${won?'WON':'LOST'}</span>`
                 : `<div style="display:flex;align-items:center;gap:4px"><input type="number" min="0" class="mini-score-input" id="sh-${esc(e.id)}" placeholder="H"><span>–</span><input type="number" min="0" class="mini-score-input" id="sa-${esc(e.id)}" placeholder="A"><button class="btn sm emerald" data-action="settle" data-id="${esc(e.id)}">OK</button></div>`;
+              const pctCol = isBb ? `${Math.round(e.pH*100)}/${Math.round(e.pA*100)}` : `${Math.round(e.pH*100)}/${Math.round(e.pD*100)}/${Math.round(e.pA*100)}`;
               return `<tr>
-                <td><strong>${esc(e.home)} vs ${esc(e.away)}</strong><div style="font-size:10px;color:var(--text-3)">${esc(e.date)} · ${esc(e.league)}${e.sample?' · [Sample]':''}</div></td>
-                <td class="num" style="font-size:11px">${Math.round(e.pH*100)}/${Math.round(e.pD*100)}/${Math.round(e.pA*100)}</td>
+                <td><strong>${isBb?'🏀':'⚽'} ${esc(e.home)} vs ${esc(e.away)}</strong><div style="font-size:10px;color:var(--text-3)">${esc(e.date)} · ${esc(e.league)}${e.sample?' · [Sample]':''}</div></td>
+                <td class="num" style="font-size:11px">${pctCol}</td>
                 <td><strong>${esc(e.pick)}</strong> <span class="mono" style="color:var(--text-3)">@${Number(e.pickOdds).toFixed(2)}</span></td>
                 <td>${rc}</td>
                 <td class="num"><button style="color:var(--text-3)" data-action="del-j" data-id="${esc(e.id)}">✕</button></td>
               </tr>`;
-            }).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:18px">No logged picks yet. Open any fixture and tap <strong>Log to Paper Journal</strong>!</td></tr>`}
+            }).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:18px">No logged picks in this view yet. Open any ⚽ or 🏀 game and tap <strong>Log Pick</strong>!</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -1697,8 +1800,8 @@ function openSettingsModal() {
     <div class="side-panel home" style="margin-bottom:10px">
       <div class="side-panel-title">Optional Pro API Keys (Stored Locally in Your Browser)</div>
       <div class="ctrl"><div class="field-label">OpenAI API Key (optional LLM upgrade for AI Chat)</div><input type="password" class="input mono" id="s-oai" placeholder="sk-..." value="${esc(app.openAiKey)}"></div>
-      <div class="ctrl"><div class="field-label">API-Football Key (optional — 1,100+ extra minor leagues)</div><input type="password" class="input mono" id="s-af" placeholder="Free tier: 100 calls/day at api-football.com" value="${esc(app.apiFootballKey)}"></div>
-      <div style="font-size:10.5px;color:var(--text-3)">Leave blank to keep using <strong>245+ live ESPN leagues + Open-Meteo weather + built-in PitchIQ Quant AI</strong> 100% free!</div>
+      <div class="ctrl"><div class="field-label">API-Sports Key (optional — 1,100+ extra Football &amp; 400+ Basketball leagues)</div><input type="password" class="input mono" id="s-af" placeholder="Free tier: 100 calls/day at api-sports.io" value="${esc(app.apiFootballKey)}"></div>
+      <div style="font-size:10.5px;color:var(--text-3)">Leave blank to keep using <strong>245+ live Football leagues + NBA, EuroLeague, EuroCup, NCAA D1, G League &amp; NBL + built-in PitchIQ Quant AI</strong> 100% free!</div>
     </div>
     <div class="side-panel away" style="margin-bottom:12px">
       <div class="side-panel-title">Host Permanently Online 24/7 (Even From a Phone!)</div>
@@ -1713,19 +1816,22 @@ function openSettingsModal() {
 }
 
 function openRenameModal(isNewCustom = false) {
-  const H = app.mState ? app.mState.home : { name: 'Team A', code: 'TMA' };
-  const A = app.mState ? app.mState.away : { name: 'Team B', code: 'TMB' };
-  const L = app.mState ? app.mState.leagueProfile.name : 'Custom League';
+  const isBb = app.sport === 'basketball';
+  const curS = isBb ? app.bState : app.mState;
+  const H = curS ? curS.home : { name: 'Team A', code: 'TMA' };
+  const A = curS ? curS.away : { name: 'Team B', code: 'TMB' };
+  const L = curS ? curS.leagueProfile.name : (isBb ? 'Custom Basketball' : 'Custom Football');
   openModal(`
-    <div class="card-header"><div class="card-title">${isNewCustom ? 'Analyze Any Custom Match' : 'Rename Teams'}</div><button class="icon-btn" data-action="close-modal">✕</button></div>
-    <div class="ctrl"><div class="field-label">Competition Name</div><input class="input" id="rn-lg" value="${esc(isNewCustom?'Custom Competition':L)}"></div>
+    <div class="card-header"><div class="card-title">${isNewCustom ? `Analyze Custom ${isBb?'🏀 Basketball':'⚽ Football'} Match` : 'Rename Teams'}</div><button class="icon-btn" data-action="close-modal">✕</button></div>
+    ${isNewCustom ? `<div class="ctrl"><div class="field-label">Sport</div><select class="input" id="rn-sp"><option value="football" ${!isBb?'selected':''}>⚽ Football (Dixon-Coles 12-Factor)</option><option value="basketball" ${isBb?'selected':''}>🏀 Basketball (Gaussian 12-Factor)</option></select></div>` : ''}
+    <div class="ctrl"><div class="field-label">Competition Name</div><input class="input" id="rn-lg" value="${esc(isNewCustom?(isBb?'Custom Basketball League':'Custom Football League'):L)}"></div>
     <div class="grid-3" style="margin-bottom:8px">
-      <div style="grid-column:span 2"><div class="field-label">Home Team</div><input class="input" id="rn-hn" value="${esc(isNewCustom?'':H.name)}" placeholder="e.g. Nkana FC"></div>
-      <div><div class="field-label">Code</div><input class="input mono" id="rn-hc" maxlength="4" value="${esc(isNewCustom?'':H.code)}" placeholder="NKA"></div>
+      <div style="grid-column:span 2"><div class="field-label">Home Team</div><input class="input" id="rn-hn" value="${esc(isNewCustom?'':H.name)}" placeholder="${isBb?'e.g. Los Angeles Lakers':'e.g. Arsenal FC'}"></div>
+      <div><div class="field-label">Code</div><input class="input mono" id="rn-hc" maxlength="4" value="${esc(isNewCustom?'':H.code)}" placeholder="${isBb?'LAL':'ARS'}"></div>
     </div>
     <div class="grid-3" style="margin-bottom:12px">
-      <div style="grid-column:span 2"><div class="field-label">Away Team</div><input class="input" id="rn-an" value="${esc(isNewCustom?'':A.name)}" placeholder="e.g. Power Dynamos"></div>
-      <div><div class="field-label">Code</div><input class="input mono" id="rn-ac" maxlength="4" value="${esc(isNewCustom?'':A.code)}" placeholder="PWR"></div>
+      <div style="grid-column:span 2"><div class="field-label">Away Team</div><input class="input" id="rn-an" value="${esc(isNewCustom?'':A.name)}" placeholder="${isBb?'e.g. Boston Celtics':'e.g. Man City'}"></div>
+      <div><div class="field-label">Code</div><input class="input mono" id="rn-ac" maxlength="4" value="${esc(isNewCustom?'':A.code)}" placeholder="${isBb?'BOS':'MCI'}"></div>
     </div>
     <button class="btn emerald full" data-action="${isNewCustom?'create-custom':'apply-rename'}">${isNewCustom?'Open in Match AI →':'Update Names'}</button>`);
 }
@@ -1745,9 +1851,80 @@ function setupEvents() {
 
     if (actEl) {
       const a = actEl.dataset.action;
-      if (a === 'toggle-acca' || a === 'jump-league') e.stopPropagation();
+      if (a === 'toggle-acca' || a === 'jump-league' || a === 'jump-bball-league') e.stopPropagation();
 
-      if (a === 'fx-date') loadFixtures(actEl.dataset.date);
+      if (a === 'set-sport') setSport(actEl.dataset.sport);
+      else if (a === 'fx-date') loadFixtures(actEl.dataset.date);
+      else if (a === 'bfx-date') loadBballFixtures(actEl.dataset.date);
+      else if (a === 'bfx-status') { app.bFxStatus = actEl.dataset.v; renderBballFixtures(); }
+      else if (a === 'bfx-lg') { app.bFxLeague = actEl.dataset.v; renderBballFixtures(); }
+      else if (a === 'bfx-clear') { app.bFxSearch = ''; app.bFxStatus = 'all'; app.bFxLeague = 'all'; renderBballFixtures(); }
+      else if (a === 'open-bball-match') openLiveBballMatch(actEl.dataset.id, actEl.dataset.slug);
+      else if (a === 'bpicks-date') loadBballPicks(actEl.dataset.date);
+      else if (a === 'bpicks-cat') { app.bPicksCat = actEl.dataset.v; renderPicks(); }
+      else if (a === 'bmatch-sub') { if (app.bMatchSubTab === 'factors' && app.bState) recomputeBball(true); app.bMatchSubTab = actEl.dataset.v; renderBballMatch(); }
+      else if (a === 'bai-q') sendBballAiChat(actEl.dataset.q);
+      else if (a === 'bai-send') { const i = document.getElementById('bb-chat-inp'); if (i) sendBballAiChat(i.value); }
+      else if (a === 'bsim-10k') { app.bMC = runBballMonteCarlo(app.bModel, 10000); renderBballMatch(); showToast('Simulated 10,000 basketball games!'); }
+      else if (a === 'bsim-single') playSingleBballSim();
+      else if (a === 'btoggle-factor') { const id = actEl.dataset.id; app.bOpenFactors[id] = !app.bOpenFactors[id]; const c = document.querySelector(`.factor-card[data-bfactor="${id}"]`); if (c) c.classList.toggle('open', app.bOpenFactors[id]); }
+      else if (a === 'bexpand-all') { BBALL_FACTOR_META.forEach(f => app.bOpenFactors[f.id] = true); renderBballMatch(); }
+      else if (a === 'bcollapse-all') { app.bOpenFactors = {}; renderBballMatch(); }
+      else if (a === 'bset-ffilter') { app.bFactorFilter = actEl.dataset.id; renderBballMatch(); }
+      else if (a === 'bset-wpreset') { const id = actEl.dataset.id; app.bState.weightPreset = id; app.bState.weights = Object.assign({}, BBALL_WEIGHT_PRESETS[id]); recomputeBball(true); renderBballMatch(); showToast(`Weight profile: ${BBALL_WEIGHT_PRESETS[id].label}`); }
+      else if (a === 'bcycle-wl') { const s = actEl.dataset.side, i = Number(actEl.dataset.idx); app.bState[s].form[i] = app.bState[s].form[i] === 'W' ? 'L' : 'W'; recomputeBball(true); renderBballMatch(); }
+      else if (a === 'btoggle-bool') { const p = actEl.dataset.path; setByPath(app.bState, p, !getByPath(app.bState, p)); recomputeBball(true); renderBballMatch(); }
+      else if (a === 'bswap-match') {
+        const tmp = app.bState.home; app.bState.home = app.bState.away; app.bState.away = tmp;
+        const oh = app.bState.odds.h; app.bState.odds.h = app.bState.odds.a; app.bState.odds.a = oh;
+        app.bState.odds.homeSpread = -Number(app.bState.odds.homeSpread || 0);
+        recomputeBball(true); renderBballMatch();
+      }
+      else if (a === 'bquick-save') {
+        const m = app.bModel, S = app.bState, tp = actEl.dataset.type || 'ml';
+        let pick, odd;
+        if (tp === 'spread') {
+          if (m.pHomeCover >= 0.5) { pick = `Home ${m.spLine>=0?'+':''}${m.spLine.toFixed(1)}`; odd = S.odds.homeSpreadOdds || 1.91; }
+          else { pick = `Away ${-m.spLine>=0?'+':''}${(-m.spLine).toFixed(1)}`; odd = S.odds.awaySpreadOdds || 1.91; }
+        } else if (tp === 'total') {
+          if (m.pOver >= 0.5) { pick = `Over ${m.ouLine.toFixed(1)}`; odd = S.odds.overOdds || 1.91; }
+          else { pick = `Under ${m.ouLine.toFixed(1)}`; odd = S.odds.underOdds || 1.91; }
+        } else {
+          pick = m.pH >= m.pA ? 'Home ML' : 'Away ML';
+          odd = m.pH >= m.pA ? S.odds.h : S.odds.a;
+        }
+        try {
+          const r = await apiSend('/api/journal', 'POST', {
+            sport: 'basketball', eventId: S.eventId || '', leagueSlug: S.leagueSlug || 'nba', league: m.league.name,
+            date: (app.bHydrated && app.bHydrated.date ? app.bHydrated.date.slice(0,10) : fmtDateISO(TODAY_YMD)),
+            home: m.home.name, away: m.away.name, pH: m.pH, pD: 0.0, pA: m.pA,
+            xgH: Number(m.ptsH.toFixed(1)), xgA: Number(m.ptsA.toFixed(1)), pick, pickOdds: odd, stake: 1.0
+          });
+          app.journal = r.entries || [];
+          showToast(`Logged 🏀 ${m.home.code} vs ${m.away.code} (${pick})!`);
+        } catch (err) { showToast('Save failed: ' + err.message); }
+      }
+      else if (a === 'dl-bposter') {
+        const im = document.getElementById('bb-poster-img');
+        if (im && im.src) { const x = document.createElement('a'); x.href = im.src; x.download = `pitchiq-bball-${app.bModel.home.code.toLowerCase()}-vs-${app.bModel.away.code.toLowerCase()}.png`; document.body.appendChild(x); x.click(); document.body.removeChild(x); showToast('Downloading PNG poster...'); }
+      }
+      else if (a === 'open-bball-league') { app.bActiveLeagueView = 'fixtures'; openBballLeagueDetail(actEl.dataset.slug); }
+      else if (a === 'jump-bball-league') { app.bActiveLeagueView = 'standings'; switchTab('leagues'); openBballLeagueDetail(actEl.dataset.slug); }
+      else if (a === 'bclose-league') { app.bActiveLeagueSlug = null; renderBballLeagues(); }
+      else if (a === 'blg-view') { app.bActiveLeagueView = actEl.dataset.v; renderBballLeagues(); }
+      else if (a === 'load-ab-extra') {
+        try {
+          showToast('Fetching API-Basketball games...');
+          app.abExtra = await apiGet(`/api/apibasketball/fixtures?date=${fmtDateISO(app.bFxDate)}`, { 'X-ApiFootball-Key': app.apiFootballKey });
+          renderBballFixtures();
+        } catch (err) { showToast('API-Basketball: ' + err.message); }
+      }
+      else if (a === 'open-ab-custom') {
+        const hn = actEl.dataset.h, an = actEl.dataset.a, lg = actEl.dataset.l;
+        buildCustomBballState(hn, hn.slice(0,3).toUpperCase(), an, an.slice(0,3).toUpperCase(), lg);
+        switchTab('match');
+      }
+      else if (a === 'j-filter') { app.journalFilter = actEl.dataset.v; renderJournal(); }
       else if (a === 'fx-status') { app.fxStatus = actEl.dataset.v; renderFixtures(); }
       else if (a === 'fx-region') { app.fxRegion = actEl.dataset.v; renderFixtures(); }
       else if (a === 'fx-clear') { app.fxSearch = ''; app.fxStatus = 'all'; app.fxRegion = 'All'; renderFixtures(); }
@@ -1757,10 +1934,17 @@ function setupEvents() {
       else if (a === 'dismiss-disc') { app.disclaimerDismissed = true; renderFixtures(); }
       else if (a === 'refresh-live') {
         showToast('Refreshing live feeds...');
-        if (app.tab === 'fixtures') loadFixtures(app.fxDate, true);
-        else if (app.tab === 'picks') loadDailyPicks(app.picksDate);
-        else if (app.tab === 'match' && app.hydrated && app.hydrated.id) openLiveMatch(app.hydrated.id, app.hydrated.league.slug);
-        else if (app.tab === 'journal') loadJournal();
+        if (app.sport === 'basketball') {
+          if (app.tab === 'fixtures') loadBballFixtures(app.bFxDate, true);
+          else if (app.tab === 'picks') loadBballPicks(app.bPicksDate);
+          else if (app.tab === 'match' && app.bHydrated && app.bHydrated.id) openLiveBballMatch(app.bHydrated.id, app.bHydrated.league.slug);
+          else if (app.tab === 'journal') loadJournal();
+        } else {
+          if (app.tab === 'fixtures') loadFixtures(app.fxDate, true);
+          else if (app.tab === 'picks') loadDailyPicks(app.picksDate);
+          else if (app.tab === 'match' && app.hydrated && app.hydrated.id) openLiveMatch(app.hydrated.id, app.hydrated.league.slug);
+          else if (app.tab === 'journal') loadJournal();
+        }
       }
       else if (a === 'load-af-extra') {
         try {
@@ -1875,6 +2059,7 @@ function setupEvents() {
         savePrefs();
         app.varSimRes = null;
         if (app.mState) recomputeMatch(false);
+        if (app.bState) recomputeBball(false);
         closeModal();
         switchTab(app.tab);
         showToast('Settings saved!');
@@ -1882,15 +2067,19 @@ function setupEvents() {
       else if (a === 'new-custom') openRenameModal(true);
       else if (a === 'open-rename') openRenameModal(false);
       else if (a === 'create-custom') {
-        const hn = document.getElementById('rn-hn').value.trim() || 'Home FC';
-        const an = document.getElementById('rn-an').value.trim() || 'Away FC';
+        const sp = document.getElementById('rn-sp')?.value || app.sport;
+        const hn = document.getElementById('rn-hn').value.trim() || 'Home Team';
+        const an = document.getElementById('rn-an').value.trim() || 'Away Team';
         const hc = (document.getElementById('rn-hc').value.trim() || hn.slice(0,3)).toUpperCase();
         const ac = (document.getElementById('rn-ac').value.trim() || an.slice(0,3)).toUpperCase();
         const lg = document.getElementById('rn-lg').value.trim() || 'Custom Match';
         closeModal();
-        buildCustomMatchState(hn, hc, an, ac, lg);
+        app.sport = sp;
+        syncSportSwitchUI();
+        if (sp === 'basketball') buildCustomBballState(hn, hc, an, ac, lg);
+        else buildCustomMatchState(hn, hc, an, ac, lg);
         switchTab('match');
-        showToast(`Created ${hn} vs ${an}`);
+        showToast(`Created ${sp==='basketball'?'🏀':'⚽'} ${hn} vs ${an}`);
       }
       else if (a === 'apply-rename') {
         const hn = document.getElementById('rn-hn').value.trim();
@@ -1898,12 +2087,16 @@ function setupEvents() {
         const hc = document.getElementById('rn-hc').value.trim().toUpperCase();
         const ac = document.getElementById('rn-ac').value.trim().toUpperCase();
         const lg = document.getElementById('rn-lg').value.trim();
-        if (hn) app.mState.home.name = hn;
-        if (an) app.mState.away.name = an;
-        if (hc) app.mState.home.code = hc;
-        if (ac) app.mState.away.code = ac;
-        if (lg) app.mState.leagueProfile.name = lg;
-        recomputeMatch(false); closeModal(); renderMatch();
+        const target = app.sport === 'basketball' ? app.bState : app.mState;
+        if (target) {
+          if (hn) target.home.name = hn;
+          if (an) target.away.name = an;
+          if (hc) target.home.code = hc;
+          if (ac) target.away.code = ac;
+          if (lg) target.leagueProfile.name = lg;
+          if (app.sport === 'basketball') { recomputeBball(false); closeModal(); renderBballMatch(); }
+          else { recomputeMatch(false); closeModal(); renderMatch(); }
+        }
       }
       else if (a === 'close-modal') closeModal();
       return;
@@ -1917,5 +2110,6 @@ function setupEvents() {
 document.addEventListener('DOMContentLoaded', () => {
   setupEvents();
   loadLeaguesCatalog();
+  loadBballLeaguesCatalog();
   loadFixtures(TODAY_YMD);
 });
