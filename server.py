@@ -43,6 +43,13 @@ from basketball_api import (
     fetch_bball_standings,
     fetch_deep_bball_match,
 )
+from quant_pro import (
+    BACKTEST_LEAGUES,
+    fetch_bball_player_stats,
+    fetch_football_player_stats,
+    fetch_odds_api_compare,
+    run_walkforward_backtest,
+)
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / 'static'
@@ -165,6 +172,8 @@ def init_db():
         cols = [row[1] for row in con.execute("PRAGMA table_info(journal)").fetchall()]
         if 'sport' not in cols:
             con.execute("ALTER TABLE journal ADD COLUMN sport TEXT NOT NULL DEFAULT 'football'")
+        if 'closing_odds' not in cols:
+            con.execute("ALTER TABLE journal ADD COLUMN closing_odds REAL DEFAULT NULL")
         con.commit()
         con.close()
 
@@ -195,6 +204,7 @@ def list_journal():
             'xgA': r['xgA'],
             'pick': r['pick'],
             'pickOdds': r['pick_odds'],
+            'closingOdds': r['closing_odds'] if 'closing_odds' in r.keys() else None,
             'stake': r['stake'],
             'actualH': r['actual_h'],
             'actualA': r['actual_a'],
@@ -1088,7 +1098,7 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-OpenAI-Key, X-ApiFootball-Key')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-OpenAI-Key, X-ApiFootball-Key, X-OddsApi-Key')
         self.send_header('Cache-Control', 'no-cache')
         self.end_headers()
         self.wfile.write(body)
@@ -1119,7 +1129,7 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-OpenAI-Key, X-ApiFootball-Key')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-OpenAI-Key, X-ApiFootball-Key, X-OddsApi-Key')
         self.end_headers()
 
     def do_HEAD(self):
@@ -1188,6 +1198,34 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
                     return self._send_json({'error': 'Add your API-Sports key in Settings to fetch 400+ extra global basketball leagues.'}, 400)
                 dt = (qs.get('date') or [datetime.now(timezone.utc).strftime('%Y-%m-%d')])[0]
                 return self._send_json(fetch_apibasketball_fixtures(dt, key))
+
+            # ── Pro Quant Endpoints (Real Player Stats, Out-of-Sample Backtest, The Odds API) ──
+            if path.startswith('/api/players/football/'):
+                parts = path[len('/api/players/football/'):].strip('/').split('/')
+                if len(parts) != 2 or not RE_SLUG.match(parts[0]) or not re.match(r'^\d{1,12}$', parts[1]):
+                    return self._send_json({'error': 'Invalid slug or team ID'}, 400)
+                return self._send_json(fetch_football_player_stats(parts[0].lower(), parts[1], cache_get, cache_set))
+
+            if path.startswith('/api/players/basketball/'):
+                parts = path[len('/api/players/basketball/'):].strip('/').split('/')
+                if len(parts) != 2 or not RE_SLUG.match(parts[0]) or not re.match(r'^[A-Za-z0-9_-]{1,20}$', parts[1]):
+                    return self._send_json({'error': 'Invalid slug or team ID'}, 400)
+                return self._send_json(fetch_bball_player_stats(parts[0].lower(), parts[1], cache_get, cache_set))
+
+            if path == '/api/backtest/leagues':
+                return self._send_json(BACKTEST_LEAGUES)
+
+            if path == '/api/backtest':
+                sp = (qs.get('sport') or ['basketball'])[0].strip().lower()
+                lg = (qs.get('league') or ['euroleague' if sp == 'basketball' else 'eng.1'])[0].strip().lower()
+                return self._send_json(run_walkforward_backtest(sp, lg, cache_get, cache_set))
+
+            if path == '/api/oddsapi/compare':
+                key = (self.headers.get('X-OddsApi-Key') or '').strip()
+                if not key:
+                    return self._send_json({'error': 'Add your free The Odds API key in Settings (the-odds-api.com) to compare live multi-bookmaker lines.'}, 400)
+                sp = (qs.get('sport') or ['nba'])[0].strip().lower()
+                return self._send_json(fetch_odds_api_compare(sp, key))
 
             if path == '/api/fixtures':
                 raw_d = (qs.get('date') or [''])[0].strip()
@@ -1291,8 +1329,8 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
                     con.execute(
                         """INSERT OR REPLACE INTO journal
                            (id, event_id, league_slug, league_name, date, home, away, pH, pD, pA, xgH, xgA,
-                            pick, pick_odds, stake, actual_h, actual_a, settled, is_sample, created_at, sport)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            pick, pick_odds, stake, actual_h, actual_a, settled, is_sample, created_at, sport, closing_odds)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (
                             eid[:48],
                             str(body.get('eventId') or '')[:32],
@@ -1306,7 +1344,7 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
                             float(body.get('pA', 0.50 if sport_val == 'basketball' else 0.33)),
                             float(body.get('xgH', 100.0 if sport_val == 'basketball' else 1.2)),
                             float(body.get('xgA', 98.0 if sport_val == 'basketball' else 1.1)),
-                            str(body.get('pick') or 'Home')[:40],
+                            str(body.get('pick') or 'Home')[:60],
                             max(1.01, float(body.get('pickOdds', 2.0))),
                             max(0.05, float(body.get('stake', 1.0))),
                             None if body.get('actualH') is None else int(body['actualH']),
@@ -1315,6 +1353,7 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
                             0,
                             time.time(),
                             sport_val,
+                            None if body.get('closingOdds') in (None, '') else max(1.01, float(body['closingOdds'])),
                         ),
                     )
                     con.commit()
@@ -1334,13 +1373,25 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
             jid = parsed.path[len('/api/journal/'):].strip('/')
             try:
                 body = self._read_body_json()
-                sh = int(body['actualH'])
-                sa = int(body['actualA'])
-                if sh < 0 or sa < 0 or sh > 260 or sa > 260:
-                    return self._send_json({'error': 'Invalid score'}, 400)
                 with _db_lock:
                     con = sqlite3.connect(DB_PATH)
-                    con.execute("UPDATE journal SET actual_h=?, actual_a=?, settled=1 WHERE id=?", (sh, sa, jid))
+                    if 'closingOdds' in body and 'actualH' not in body:
+                        co = None if body['closingOdds'] in (None, '') else float(body['closingOdds'])
+                        if co is not None and (co < 1.01 or co > 200):
+                            con.close()
+                            return self._send_json({'error': 'Invalid closing odds'}, 400)
+                        con.execute("UPDATE journal SET closing_odds=? WHERE id=?", (co, jid))
+                    else:
+                        sh = int(body['actualH'])
+                        sa = int(body['actualA'])
+                        if sh < 0 or sa < 0 or sh > 260 or sa > 260:
+                            con.close()
+                            return self._send_json({'error': 'Invalid score'}, 400)
+                        if 'closingOdds' in body and body['closingOdds'] not in (None, ''):
+                            co = max(1.01, float(body['closingOdds']))
+                            con.execute("UPDATE journal SET actual_h=?, actual_a=?, settled=1, closing_odds=? WHERE id=?", (sh, sa, co, jid))
+                        else:
+                            con.execute("UPDATE journal SET actual_h=?, actual_a=?, settled=1 WHERE id=?", (sh, sa, jid))
                     con.commit()
                     con.close()
                 return self._send_json({'ok': True, 'entries': list_journal()})
