@@ -31,6 +31,18 @@ from model_engine import (
     parse_form_str,
     quick_predict_fixture,
 )
+from basketball_engine import (
+    BASKETBALL_LEAGUES,
+    answer_basketball_ai_chat,
+)
+from basketball_api import (
+    check_bball_final_score,
+    fetch_apibasketball_fixtures,
+    fetch_bball_daily_picks,
+    fetch_bball_fixtures,
+    fetch_bball_standings,
+    fetch_deep_bball_match,
+)
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / 'static'
@@ -150,6 +162,9 @@ def init_db():
                 "INSERT INTO journal VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 samples,
             )
+        cols = [row[1] for row in con.execute("PRAGMA table_info(journal)").fetchall()]
+        if 'sport' not in cols:
+            con.execute("ALTER TABLE journal ADD COLUMN sport TEXT NOT NULL DEFAULT 'football'")
         con.commit()
         con.close()
 
@@ -166,6 +181,7 @@ def list_journal():
     return [
         {
             'id': r['id'],
+            'sport': r['sport'] if 'sport' in r.keys() and r['sport'] else 'football',
             'eventId': r['event_id'] or '',
             'leagueSlug': r['league_slug'] or '',
             'league': r['league_name'] or '',
@@ -993,27 +1009,36 @@ def build_daily_picks(date_str):
 
 def auto_settle_journal():
     entries = list_journal()
-    pending = [e for e in entries if (not e['settled']) and e.get('eventId') and RE_EVENT_ID.match(e['eventId'])]
+    pending = [e for e in entries if (not e['settled']) and e.get('eventId')]
     settled_now = 0
-    for e in pending[:15]:
+    for e in pending[:20]:
         try:
-            summ = http_get_json(f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={e['eventId']}", timeout=7)
-            comp = ((summ.get('header') or {}).get('competitions') or [{}])[0]
-            st_type = (comp.get('status') or {}).get('type') or {}
-            if not st_type.get('completed'):
-                continue
-            cs = comp.get('competitors') or []
-            hc = next((x for x in cs if x.get('homeAway') == 'home'), None)
-            ac = next((x for x in cs if x.get('homeAway') == 'away'), None)
-            if hc and ac:
+            if e.get('sport') == 'basketball':
+                sc = check_bball_final_score(e['eventId'], e.get('leagueSlug', 'nba'), cache_get, cache_set)
+                if not sc:
+                    continue
+                sh, sa = sc
+            else:
+                if not RE_EVENT_ID.match(e['eventId']):
+                    continue
+                summ = http_get_json(f"https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event={e['eventId']}", timeout=7)
+                comp = ((summ.get('header') or {}).get('competitions') or [{}])[0]
+                st_type = (comp.get('status') or {}).get('type') or {}
+                if not st_type.get('completed'):
+                    continue
+                cs = comp.get('competitors') or []
+                hc = next((x for x in cs if x.get('homeAway') == 'home'), None)
+                ac = next((x for x in cs if x.get('homeAway') == 'away'), None)
+                if not (hc and ac):
+                    continue
                 sh = int(hc['score'])
                 sa = int(ac['score'])
-                with _db_lock:
-                    con = sqlite3.connect(DB_PATH)
-                    con.execute("UPDATE journal SET actual_h=?, actual_a=?, settled=1 WHERE id=?", (sh, sa, e['id']))
-                    con.commit()
-                    con.close()
-                settled_now += 1
+            with _db_lock:
+                con = sqlite3.connect(DB_PATH)
+                con.execute("UPDATE journal SET actual_h=?, actual_a=?, settled=1 WHERE id=?", (sh, sa, e['id']))
+                con.commit()
+                con.close()
+            settled_now += 1
         except Exception:
             continue
     return {'checked': len(pending), 'settled': settled_now, 'journal': list_journal()}
@@ -1021,7 +1046,12 @@ def auto_settle_journal():
 
 def optional_openai_chat(api_key, question, ctx):
     """If user explicitly passes their own OpenAI key, generate grounded LLM response."""
+    is_bb = (ctx.get('sport') == 'basketball')
     sys_msg = (
+        "You are PitchIQ AI, a disciplined, honest basketball analytics assistant. "
+        "Base all answers strictly on the supplied 12-factor tempo-free Gaussian score, spread, total, and live stats. "
+        "Never claim guaranteed wins or fixed outcomes. Be concise, sharp, and mobile-readable."
+    ) if is_bb else (
         "You are PitchIQ AI, a disciplined, honest football analytics assistant. "
         "Base all answers strictly on the supplied 12-factor Dixon-Coles match probabilities and live stats. "
         "Never claim guaranteed wins or fixed outcomes. Be concise, sharp, and mobile-readable."
@@ -1116,6 +1146,7 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
                     'status': 'ok',
                     'uptimeSec': round(time.time() - START_TIME, 1),
                     'leaguesCount': len(LEAGUE_CATALOG),
+                    'bballLeaguesCount': len(BASKETBALL_LEAGUES),
                     'cacheEntries': len(_cache),
                     'serverDateUtc': datetime.now(timezone.utc).strftime('%Y-%m-%d'),
                 })
@@ -1123,8 +1154,44 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
             if path == '/api/leagues':
                 return self._send_json({'count': len(LEAGUE_CATALOG), 'leagues': LEAGUE_CATALOG})
 
-            if path == '/api/fixtures':
+            # ── Basketball Endpoints ──
+            if path == '/api/bball/leagues':
+                return self._send_json({'count': len(BASKETBALL_LEAGUES), 'leagues': BASKETBALL_LEAGUES})
+
+            if path == '/api/bball/fixtures':
+                raw_d = (qs.get('date') or [''])[0].strip()
+                date_str = raw_d if re.match(r'^\d{8}-\d{8}$', raw_d) else raw_d.replace('-', '')
+                league = (qs.get('league') or ['all'])[0].strip().lower()
+                return self._send_json(fetch_bball_fixtures(date_str, league, cache_get, cache_set))
+
+            if path == '/api/bball/daily-picks':
                 date_str = (qs.get('date') or [''])[0].replace('-', '')
+                return self._send_json(fetch_bball_daily_picks(date_str, cache_get, cache_set))
+
+            if path.startswith('/api/bball/match/'):
+                eid = path[len('/api/bball/match/'):].strip('/')
+                lhint = (qs.get('league') or ['nba'])[0].strip().lower()
+                try:
+                    return self._send_json(fetch_deep_bball_match(eid, lhint, cache_get, cache_set))
+                except ValueError as ve:
+                    return self._send_json({'error': str(ve)}, 400)
+
+            if path.startswith('/api/bball/standings/'):
+                slug = path[len('/api/bball/standings/'):].strip('/').lower()
+                if not RE_SLUG.match(slug):
+                    return self._send_json({'error': 'Invalid basketball league slug'}, 400)
+                return self._send_json(fetch_bball_standings(slug, cache_get, cache_set))
+
+            if path == '/api/apibasketball/fixtures':
+                key = (self.headers.get('X-ApiFootball-Key') or '').strip()
+                if not key:
+                    return self._send_json({'error': 'Add your API-Sports key in Settings to fetch 400+ extra global basketball leagues.'}, 400)
+                dt = (qs.get('date') or [datetime.now(timezone.utc).strftime('%Y-%m-%d')])[0]
+                return self._send_json(fetch_apibasketball_fixtures(dt, key))
+
+            if path == '/api/fixtures':
+                raw_d = (qs.get('date') or [''])[0].strip()
+                date_str = raw_d if re.match(r'^\d{8}-\d{8}$', raw_d) else raw_d.replace('-', '')
                 league = (qs.get('league') or ['all'])[0].strip().lower()
                 return self._send_json(fetch_fixtures(date_str, league))
 
@@ -1203,36 +1270,42 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
                 if not q:
                     return self._send_json({'error': 'Empty question'}, 400)
                 oai_key = (self.headers.get('X-OpenAI-Key') or '').strip()
+                is_bb = (ctx.get('sport') == 'basketball')
+                fallback_fn = answer_basketball_ai_chat if is_bb else answer_ai_chat
                 engine_used = 'PitchIQ Quant AI'
                 if oai_key:
                     try:
                         reply = optional_openai_chat(oai_key, q, ctx)
                         engine_used = 'OpenAI + PitchIQ 12-Factor'
                     except Exception:
-                        reply = answer_ai_chat(q, ctx) + "\n\n_(OpenAI key call failed — answered using built-in PitchIQ Quant AI.)_"
+                        reply = fallback_fn(q, ctx) + "\n\n_(OpenAI key call failed — answered using built-in PitchIQ Quant AI.)_"
                 else:
-                    reply = answer_ai_chat(q, ctx)
+                    reply = fallback_fn(q, ctx)
                 return self._send_json({'reply': reply, 'engine': engine_used})
 
             if path == '/api/journal':
                 eid = str(body.get('id') or f"j_{int(time.time()*1000)}")
+                sport_val = 'basketball' if body.get('sport') == 'basketball' else 'football'
                 with _db_lock:
                     con = sqlite3.connect(DB_PATH)
                     con.execute(
-                        "INSERT OR REPLACE INTO journal VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        """INSERT OR REPLACE INTO journal
+                           (id, event_id, league_slug, league_name, date, home, away, pH, pD, pA, xgH, xgA,
+                            pick, pick_odds, stake, actual_h, actual_a, settled, is_sample, created_at, sport)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (
                             eid[:48],
-                            str(body.get('eventId') or '')[:20],
+                            str(body.get('eventId') or '')[:32],
                             str(body.get('leagueSlug') or '')[:48],
-                            str(body.get('league') or 'Football')[:80],
+                            str(body.get('league') or ('Basketball' if sport_val == 'basketball' else 'Football'))[:80],
                             str(body.get('date') or datetime.now(timezone.utc).strftime('%Y-%m-%d'))[:20],
                             str(body.get('home') or 'Home')[:80],
                             str(body.get('away') or 'Away')[:80],
-                            float(body.get('pH', 0.34)),
-                            float(body.get('pD', 0.33)),
-                            float(body.get('pA', 0.33)),
-                            float(body.get('xgH', 1.2)),
-                            float(body.get('xgA', 1.1)),
+                            float(body.get('pH', 0.50 if sport_val == 'basketball' else 0.34)),
+                            float(body.get('pD', 0.0 if sport_val == 'basketball' else 0.33)),
+                            float(body.get('pA', 0.50 if sport_val == 'basketball' else 0.33)),
+                            float(body.get('xgH', 100.0 if sport_val == 'basketball' else 1.2)),
+                            float(body.get('xgA', 98.0 if sport_val == 'basketball' else 1.1)),
                             str(body.get('pick') or 'Home')[:40],
                             max(1.01, float(body.get('pickOdds', 2.0))),
                             max(0.05, float(body.get('stake', 1.0))),
@@ -1241,6 +1314,7 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
                             1 if body.get('settled') else 0,
                             0,
                             time.time(),
+                            sport_val,
                         ),
                     )
                     con.commit()
@@ -1262,7 +1336,7 @@ class PitchIQServerHandler(http.server.BaseHTTPRequestHandler):
                 body = self._read_body_json()
                 sh = int(body['actualH'])
                 sa = int(body['actualA'])
-                if sh < 0 or sa < 0 or sh > 30 or sa > 30:
+                if sh < 0 or sa < 0 or sh > 260 or sa > 260:
                     return self._send_json({'error': 'Invalid score'}, 400)
                 with _db_lock:
                     con = sqlite3.connect(DB_PATH)
@@ -1305,5 +1379,5 @@ class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', '8080'))
     srv = ThreadedHTTPServer(('0.0.0.0', port), PitchIQServerHandler)
-    print(f'PitchIQ Live AI server listening on http://0.0.0.0:{port} ({len(LEAGUE_CATALOG)} leagues loaded)', flush=True)
+    print(f'PitchIQ Live AI server listening on http://0.0.0.0:{port} ({len(LEAGUE_CATALOG)} football + {len(BASKETBALL_LEAGUES)} basketball leagues loaded)', flush=True)
     srv.serve_forever()
